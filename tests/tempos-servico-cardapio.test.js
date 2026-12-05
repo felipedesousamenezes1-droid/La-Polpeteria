@@ -171,6 +171,20 @@ describe('Menu Completo em tempos (automático) e cozinha só com comida', () =>
     assert.equal(t(c, 'principal').status, 'novo', 'sem entrada, o prato avulso sai na hora');
   });
 
+  test('conta fechada: o que ainda aguardava (prato principal e sobremesa) não sai mais para a cozinha', T, async () => {
+    const order = (await garcom.post('/api/orders', newOrder(15, [[ID.combo, 1, '', [ID.rotolini, ID.risotto, ID.tiramisu]]]))).data.order;
+    await advance(order.id, 'entrada', 'preparando');
+    await advance(order.id, 'entrada', 'pronto');
+    const bill = (await caixa.get(`/api/tabs/${order.tabId}/bill`)).data;
+    assert.equal((await caixa.post(`/api/tabs/${order.tabId}/close`, { expectedTotalCents: bill.grandTotalCents })).status, 200);
+    // Intervalo zero faz o agendador rodar: com a conta fechada, nada sai.
+    await admin.put('/api/admin/settings', { coursePrincipalDelay: 0 });
+    const o = await getOrder(order.id);
+    assert.equal(t(o, 'principal').status, 'aguardando', 'prato principal de conta fechada não sai');
+    assert.equal(t(o, 'sobremesa').status, 'aguardando');
+    await admin.put('/api/admin/settings', { coursePrincipalDelay: 5 });
+  });
+
   test('pedido só de bebidas não aparece na cozinha; pedido sem Menu Completo sai em um tempo só', T, async () => {
     const drinks = (await garcom.post('/api/orders', newOrder(2, [[ID.refri, 3], [ID.agua, 1]]))).data.order;
     assert.equal(drinks.tickets.length, 0);

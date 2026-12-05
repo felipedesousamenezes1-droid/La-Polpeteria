@@ -324,9 +324,11 @@ export function createServices({ db, audit, auth, emit = () => {} }) {
       .all(today, startIso)
       .map(serializeTab);
     const tabIds = JSON.stringify(tabs.map((t) => t.id));
+    // Pedidos das contas listadas + o que ainda está na cozinha de dias anteriores.
+    // (Tempo "aguardando" de conta já fechada nunca mais sai: não precisa ir para os aparelhos.)
     const orders = loadOrders(
       `tab_id IN (SELECT value FROM json_each(?))
-       OR id IN (SELECT order_id FROM kitchen_tickets WHERE status IN ('aguardando', 'novo', 'preparando', 'pronto'))`,
+       OR id IN (SELECT order_id FROM kitchen_tickets WHERE status IN ('novo', 'preparando', 'pronto'))`,
       [tabIds],
     );
     return { serverTime: nowIso(), today, settings: settings(), categories: categories(), menu: menu(), tabs, orders };
@@ -576,7 +578,9 @@ export function createServices({ db, audit, auth, emit = () => {} }) {
     const cfg = settings();
     const delay = { principal: cfg.coursePrincipalDelay };
     const nowIsoStr = now.toISOString();
-    const orders = loadOrders("id IN (SELECT order_id FROM kitchen_tickets WHERE status = 'aguardando')");
+    const orders = loadOrders(`id IN (SELECT kt.order_id FROM kitchen_tickets kt
+      JOIN orders o ON o.id = kt.order_id JOIN tabs t ON t.id = o.tab_id
+      WHERE kt.status = 'aguardando' AND t.status <> 'closed')`);
     const changed = new Set();
     db.transaction(() => {
       for (const o of orders) {

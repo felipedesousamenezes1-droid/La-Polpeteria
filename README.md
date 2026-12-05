@@ -176,7 +176,7 @@ Entre com o PIN do Proprietário. A tela **Relatórios** tem dois painéis:
 ## Testes
 
 ```bash
-npm test       # 43 testes: pedidos, tempos da cozinha, sobremesas, finalizados, taxa de serviço, cardápio editável, relatórios e os 5 cenários críticos
+npm test       # 44 testes: pedidos, tempos da cozinha, sobremesas, finalizados, taxa de serviço, cardápio editável, relatórios e os 5 cenários críticos
 npm run e2e    # navegador real (48 verificações): garçom, cozinha (MacBook e tablet), caixa, Proprietário e Admin, com queda de rede
 ```
 
