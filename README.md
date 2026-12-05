@@ -2,9 +2,13 @@
 
 Sistema de pedidos em tempo real para salão e cozinha. O garçom lança o pedido em poucos toques no celular ou tablet. O pedido aparece na tela da cozinha em milissegundos, e o caixa fecha a conta a partir dos mesmos dados, com garantia de que nada se perde, se duplica ou é alterado sem registro.
 
-| Garçom (celular) | Cozinha (tela grande) | Caixa |
+| Garçom (celular) | Cozinha (MacBook) | Caixa |
 | --- | --- | --- |
-| ![Mesas](docs/capturas/01-garcom-mesas.png) | ![Cozinha](docs/capturas/07-cozinha-quadro.png) | ![Caixa](docs/capturas/08-caixa-conta.png) |
+| ![Mesas](docs/capturas/01-garcom-mesas.png) | ![Cozinha](docs/capturas/14-cozinha-macbook.png) | ![Caixa](docs/capturas/08-caixa-conta.png) |
+
+| Cozinha (tablet) | Finalizados da cozinha |
+| --- | --- |
+| ![Cozinha no tablet](docs/capturas/15-cozinha-tablet.png) | ![Finalizados](docs/capturas/16-cozinha-finalizados.png) |
 
 | Tempos do Menu Completo (garçom) | Edição do cardápio (Admin) | Relatórios (Proprietário) |
 | --- | --- | --- |
@@ -32,7 +36,7 @@ O `npm install` instala as dependências e compila a interface. O `npm start` in
 | Perfil | PIN | Acesso |
 | --- | --- | --- |
 | Garçom | `1111` | mesas, pedidos, cancelamento com motivo, "fechar mesa" |
-| Cozinha | `2222` | quadro Novo → Preparando → Pronto (não cancela nem apaga) |
+| Cozinha | `2222` | pedidos em cartões (Começar → Pronto), sobremesas do Menu e finalizados do dia, com "Voltar para a fila" (não cancela nem apaga) |
 | Admin | `3333` | tudo nas telas acima, mais cardápio, mesas, PINs, auditoria e backups |
 | Caixa | `4444` | conta por mesa, divisão, impressão, fechamento e reabertura (com PIN de Admin) |
 | **Proprietário** | `5555` | tudo o que o Admin faz, mais **relatórios e gráficos de vendas** e exportação para Excel |
@@ -132,18 +136,28 @@ O cardápio inicial é o da casa (arquivo `server/catalog.js`), organizado nas s
   - **tempo no Menu Completo** (Entrada, Prato principal, Sobremesa ou o próprio Menu Completo);
   - **entra no cálculo dos 10%** ou não ("Outros" vem fora).
 
-### Menu Completo em tempos (automático)
+### Menu Completo em tempos
 
 O garçom toca no Menu Completo e escolhe prato principal e sobremesa (a entrada, por ser única, já vem marcada). Ao enviar, **ninguém precisa lembrar de liberar nada**:
 
 1. a **Entrada** vai para a cozinha na hora;
 2. quando a cozinha marca a entrada como **Pronto**, o **Prato principal** é agendado e **sai sozinho** depois de um intervalo (padrão: **5 min**);
-3. quando o prato principal fica **Pronto**, a **Sobremesa** sai sozinha depois de outro intervalo (padrão: **20 min**);
-4. cada tempo tem o próprio andamento (Novo → Preparando → Pronto) e o próprio check de **"Entregue ✓"**.
+3. a **Sobremesa não sai sozinha**: ela fica na área **"Sobremesas do Menu"** da cozinha, que toca em **Começar** quando for a hora. Se o cliente pedir antes, o garçom toca em **"Cliente pediu a sobremesa"** e ela aparece em destaque na cozinha ("Garçom pediu"), com som;
+4. cada tempo tem o próprio andamento (Preparando → Pronto), o próprio aviso de **PRONTO** para o garçom e o próprio check de **"Entregue ✓"**.
 
-Os intervalos são ajustados em Admin → Mesas e PINs. O garçom vê "Sai sozinho às 20:45 (em 12 min)" e tem botões **opcionais** para exceções: **Enviar agora** e **Adiar 10 min**. A cozinha vê a faixa **"Próximos tempos"** com contagem regressiva e pode **Puxar agora**. Se a entrada for cancelada, o que restar do prato principal sai na hora; se a cozinha desfizer o "Pronto", o agendamento é cancelado. O horário fica gravado no banco (vale mesmo se o servidor reiniciar), e toda saída automática fica na auditoria.
+O intervalo do prato principal é ajustado em Admin → Mesas e PINs. O garçom vê "Sai sozinho às 20:45 (em 12 min)" e tem botões **opcionais** para exceções: **Enviar agora** e **Adiar 10 min**. A cozinha vê no próprio cartão a hora em que o prato principal sai e pode **fazê-lo agora**. Se a entrada for cancelada, o que restar do prato principal sai na hora; se a cozinha desfizer o "Pronto" (ou devolver a entrada à fila), o agendamento é refeito a partir do novo "Pronto". O horário fica gravado no banco (vale mesmo se o servidor reiniciar), e toda saída automática fica na auditoria.
 
 Prato avulso pedido junto com um Menu Completo acompanha o tempo da sua seção (por exemplo, um prato principal avulso sai junto com o prato principal do menu). O caixa cobra o preço do Menu Completo (R$ 130), não a soma avulsa.
+
+### Tela da cozinha
+
+Feita para MacBook ou tablet, com letras menores e muitos pedidos à vista (no MacBook, 8 pedidos cabem na tela sem rolar):
+
+- **Um cartão por pedido**, em grade. Cada cartão tem **um botão só**: **Começar** e, depois, **Pronto**. O link "voltar para novo" desfaz um toque errado. Borda amarela = atenção; vermelha = atrasado (minutos configurados em Admin).
+- **Menu Completo inteiro no mesmo cartão** (entrada, prato principal e sobremesa). **Cada prato pronto fica riscado**, e o tempo da vez fica destacado. Quando a entrada e o prato principal ficam prontos, o cartão sai do quadro.
+- **Sobremesas do Menu**, numa coluna ao lado: primeiro as que o garçom pediu, depois as das mesas que já receberam o prato principal. **Começar** leva direto para "Preparando"; **Pronto** avisa o garçom.
+- **Finalizados hoje**: tudo o que ficou pronto no dia, do mais recente para o mais antigo. **Voltar para a fila** devolve o prato para "Preparando" (por exemplo, se voltou da mesa); quando ficar pronto de novo, o garçom recebe outro aviso. Tudo fica na auditoria.
+- Bebidas e "Outros" não aparecem. No celular, os botões **Pedidos**, **Sobremesas** e **Finalizados** alternam as telas.
 
 ### Taxa de serviço
 
@@ -162,8 +176,8 @@ Entre com o PIN do Proprietário. A tela **Relatórios** tem dois painéis:
 ## Testes
 
 ```bash
-npm test       # 41 testes: pedidos, tempos da cozinha, taxa de serviço, cardápio editável, relatórios e os 5 cenários críticos
-npm run e2e    # navegador real (34 verificações): garçom, cozinha, caixa, Proprietário e Admin, com queda de rede
+npm test       # 43 testes: pedidos, tempos da cozinha, sobremesas, finalizados, taxa de serviço, cardápio editável, relatórios e os 5 cenários críticos
+npm run e2e    # navegador real (48 verificações): garçom, cozinha (MacBook e tablet), caixa, Proprietário e Admin, com queda de rede
 ```
 
 `npm test` sobe o servidor real em processos separados e cobre:

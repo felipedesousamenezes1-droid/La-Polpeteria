@@ -75,7 +75,7 @@ describe('Menu Completo em tempos (automático) e cozinha só com comida', () =>
     assert.deepEqual(delivered.tickets.map((x) => x.status), ['entregue', 'novo', 'aguardando']);
   });
 
-  test('com intervalo zero, o próximo tempo vai para a cozinha sozinho no instante em que o anterior fica pronto', T, async () => {
+  test('com intervalo zero, o prato principal sai sozinho quando a entrada fica pronta; a sobremesa do Menu NÃO desce sozinha', T, async () => {
     await admin.put('/api/admin/settings', { coursePrincipalDelay: 0, courseSobremesaDelay: 0 });
     const order = (await garcom.post('/api/orders', newOrder(9, [[ID.combo, 1, '', [ID.rotolini, ID.trapanese, ID.cheesecake]]]))).data.order;
     await advance(order.id, 'entrada', 'preparando');
@@ -84,10 +84,64 @@ describe('Menu Completo em tempos (automático) e cozinha só com comida', () =>
     assert.ok(t(o, 'principal').firedAt);
     await advance(order.id, 'principal', 'preparando');
     o = await advance(order.id, 'principal', 'pronto');
-    assert.equal(t(o, 'sobremesa').status, 'novo', 'sobremesa saiu sozinha');
+    assert.equal(t(o, 'sobremesa').status, 'aguardando', 'sobremesa espera a cozinha decidir');
+    assert.equal(t(o, 'sobremesa').scheduledAt, null, 'sobremesa não tem horário automático');
+    // Mesmo com o agendador rodando de novo (mudança de configuração), ela continua esperando.
+    await admin.put('/api/admin/settings', { coursePrincipalDelay: 0, courseSobremesaDelay: 0 });
+    o = await getOrder(order.id);
+    assert.equal(t(o, 'sobremesa').status, 'aguardando');
     const audit = (await admin.get('/api/admin/audit')).data.entries.filter((e) => e.action === 'ticket.auto_fire' && e.entityId === order.id);
-    assert.equal(audit.length, 2, 'envios automáticos registrados na auditoria');
+    assert.equal(audit.length, 1, 'só o prato principal saiu automaticamente');
     await admin.put('/api/admin/settings', { coursePrincipalDelay: 5, courseSobremesaDelay: 20 });
+  });
+
+  test('cozinha começa a sobremesa com um toque (direto em "Preparando"); garçom pode avisar que o cliente pediu', T, async () => {
+    const order = (await garcom.post('/api/orders', newOrder(13, [[ID.combo, 1, '', [ID.rotolini, ID.trapanese, ID.tiramisu]]]))).data.order;
+    // Só a cozinha (ou a gerência) começa o preparo.
+    assert.equal((await garcom.post(ticketPath(order.id, 'sobremesa', 'start'))).status, 403);
+    let o = (await cozinha.post(ticketPath(order.id, 'sobremesa', 'start'))).data.order;
+    assert.equal(t(o, 'sobremesa').status, 'preparando', 'um toque: aguardando → preparando');
+    assert.ok(t(o, 'sobremesa').firedAt);
+    o = (await cozinha.post(ticketPath(order.id, 'sobremesa', 'start'))).data.order;
+    assert.equal(t(o, 'sobremesa').status, 'preparando', 'toque repetido é inofensivo');
+    o = await advance(order.id, 'sobremesa', 'pronto');
+    assert.equal(t(o, 'sobremesa').status, 'pronto');
+    assert.ok(t(o, 'sobremesa').readyAt, 'horário de pronto registrado (aviso ao garçom)');
+    const audit = (await admin.get('/api/admin/audit')).data.entries.filter((e) => e.entityId === order.id).map((e) => e.action);
+    assert.ok(audit.includes('ticket.fire') && audit.includes('ticket.status'), 'início registrado na auditoria');
+
+    // Garçom avisa que o cliente pediu: a sobremesa chega como "novo"; a cozinha começa dali.
+    const o2 = (await garcom.post('/api/orders', newOrder(14, [[ID.combo, 1, '', [ID.rotolini, ID.trapanese, ID.tiramisu]]]))).data.order;
+    let w = (await garcom.post(ticketPath(o2.id, 'sobremesa', 'fire'))).data.order;
+    assert.equal(t(w, 'sobremesa').status, 'novo');
+    w = (await cozinha.post(ticketPath(o2.id, 'sobremesa', 'start'))).data.order;
+    assert.equal(t(w, 'sobremesa').status, 'preparando');
+  });
+
+  test('cozinha devolve à fila um prato finalizado (pronto ou entregue); o horário do tempo seguinte é refeito', T, async () => {
+    const order = (await garcom.post('/api/orders', newOrder(12, [[ID.combo, 1, '', [ID.rotolini, ID.risotto, ID.tiramisu]]]))).data.order;
+    const requeue = (course, who = cozinha) => who.post(ticketPath(order.id, course, 'requeue'));
+    assert.equal((await requeue('entrada')).status, 409, 'prato ainda não finalizado não volta');
+    await advance(order.id, 'entrada', 'preparando');
+    let o = await advance(order.id, 'entrada', 'pronto');
+    assert.ok(t(o, 'principal').scheduledAt, 'principal agendado');
+    assert.equal((await requeue('entrada', garcom)).status, 403, 'garçom não devolve à fila');
+
+    let r = await requeue('entrada');
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    o = r.data.order;
+    assert.equal(t(o, 'entrada').status, 'preparando', 'voltou para a fila');
+    assert.equal(t(o, 'principal').scheduledAt, null, 'principal espera a entrada de novo');
+    o = await advance(order.id, 'entrada', 'pronto');
+    assert.ok(t(o, 'principal').scheduledAt, 'agendado de novo a partir do novo "pronto"');
+
+    // Já entregue também pode voltar (ex.: cliente devolveu o prato).
+    await garcom.post(ticketPath(order.id, 'entrada'), { from: 'pronto', to: 'entregue' });
+    r = await requeue('entrada');
+    assert.equal(t(r.data.order, 'entrada').status, 'preparando');
+    const audit = (await admin.get('/api/admin/audit')).data.entries.filter((e) => e.action === 'ticket.requeue' && e.entityId === order.id);
+    assert.equal(audit.length, 2, 'devoluções registradas na auditoria');
+    assert.deepEqual(audit.map((e) => [e.details.de, e.details.para]), [['entregue', 'preparando'], ['pronto', 'preparando']]);
   });
 
   test('horário vencido dispara na hora; "desfazer" da cozinha cancela o agendamento; entrada cancelada libera o principal', T, async () => {

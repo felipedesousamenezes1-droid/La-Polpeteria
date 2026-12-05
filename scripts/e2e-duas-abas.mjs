@@ -4,6 +4,7 @@
 // Uso: npm run e2e            (sobe um servidor temporário)
 //      CAPTURAS=docs/capturas npm run e2e   (salva capturas de tela)
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -59,7 +60,8 @@ const browser = await chromium.launch();
 try {
   console.log(`\nServidor: ${server.base}\n`);
   const waiterCtx = await browser.newContext({ ...devices['Pixel 7'] });
-  const kitchenCtx = await browser.newContext({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1 });
+  // Cozinha num MacBook (1440×900); mais adiante, também num tablet.
+  const kitchenCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
   const cashierCtx = await browser.newContext({ viewport: { width: 1180, height: 820 }, deviceScaleFactor: 1 });
   const garcom = await waiterCtx.newPage();
   const cozinha = await kitchenCtx.newPage();
@@ -71,7 +73,7 @@ try {
   await login(cozinha, server.base, '2222');
   await login(caixa, server.base, '4444');
   await garcom.waitForSelector('[data-testid=mesa-1]');
-  await cozinha.waitForSelector('[data-testid=coluna-novo]');
+  await cozinha.waitForSelector('[data-testid=cozinha-pedidos]');
   ok('garçom, cozinha e caixa conectados (PIN 1111 / 2222 / 4444)');
   await garcom.waitForSelector('text=Sincronizado');
 
@@ -85,24 +87,37 @@ try {
   await shot(garcom, '02-garcom-cardapio');
   const t0 = Date.now();
   await garcom.click('[data-testid=enviar-cozinha]'); // toque 3: envia
-  await cozinha.waitForSelector('article:has-text("Mesa 5")');
+  const BOARD5 = '[data-testid=cozinha-pedidos] article:has-text("Mesa 5")';
+  const card5 = cozinha.locator(BOARD5);
+  await card5.waitFor();
   const latency = Date.now() - t0;
   assert(latency < 1000, `pedido apareceu na cozinha em ${latency} ms (< 1 s)`);
   await garcom.waitForSelector('text=/pedido #1 enviado ✓/');
   ok('garçom viu "Enviado ✓" após confirmação do servidor');
-  const card = cozinha.locator('article:has-text("Mesa 5")');
-  const cardText = await card.textContent();
-  assert(cardText.includes('Rotolini di Zucchine') && /tempo 1 de 3/i.test(cardText), 'cozinha recebe só a ENTRADA do Menu Completo (tempo 1 de 3)');
-  assert(!cardText.includes('Risotto') && !cardText.includes('Tiramisu'), 'prato principal e sobremesa ficam aguardando o garçom');
+  const cardText = await card5.textContent();
+  assert(
+    cardText.includes('Rotolini di Zucchine') && cardText.includes('Risotto alla Pera') && cardText.includes('Tiramisu'),
+    'cozinha vê o Menu Completo INTEIRO num só cartão (entrada, prato principal e sobremesa)',
+  );
   assert(!cardText.includes('Coca-Cola'), 'bebida não vai para a cozinha');
+  const courseStatus = (course) => card5.locator(`[data-testid=curso-${course}]`).getAttribute('data-status');
+  assert(
+    (await courseStatus('entrada')) === 'novo' && (await courseStatus('principal')) === 'aguardando' && (await courseStatus('sobremesa')) === 'aguardando',
+    'só a entrada é para fazer agora; prato principal e sobremesa aguardam',
+  );
+  const dessert5 = cozinha.locator('[data-testid=area-sobremesas] article:has-text("Mesa 5")');
+  assert(
+    (await dessert5.getAttribute('data-status')) === 'aguardando' && (await dessert5.textContent()).includes('Tiramisu'),
+    'a sobremesa do Menu aparece na área própria "Sobremesas do Menu", sem descer sozinha',
+  );
   await shot(cozinha, '04-cozinha-novo-pedido');
 
-  // ---------------- Cozinha avança a entrada: Novo → Preparando → Pronto (um toque cada)
-  await card.locator('button').first().click();
-  await cozinha.waitForSelector('[data-testid=coluna-preparando] article:has-text("Mesa 5")');
-  await cozinha.locator('[data-testid=coluna-preparando] article:has-text("Mesa 5") button').first().click();
-  await cozinha.waitForSelector('[data-testid=coluna-pronto] article:has-text("Mesa 5")');
-  ok('cozinha: Novo → Preparando → Pronto com um toque por etapa');
+  // ---------------- Cozinha: Começar → Pronto (um toque cada); o prato pronto fica RISCADO
+  await card5.locator('[data-testid=acao-pedido]').click();
+  await cozinha.waitForSelector(`${BOARD5} [data-testid=curso-entrada][data-status=preparando]`);
+  await card5.locator('[data-testid=acao-pedido]').click();
+  await cozinha.waitForSelector(`${BOARD5} [data-testid=curso-entrada][data-feito=sim]`);
+  assert((await card5.locator('[data-testid=curso-entrada] .line-through').count()) > 0, 'cozinha: Começar → Pronto; a entrada pronta fica RISCADA no cartão');
   await garcom.waitForSelector('[data-testid=alerta-pronto]:has-text("Entrada PRONTO")');
   assert((await garcom.getAttribute('[data-testid=mesa-5]', 'data-status')) === 'pronto', 'garçom recebeu alerta "Entrada PRONTO" e a mesa 5 ficou dourada');
   await shot(garcom, '05-garcom-alerta-pronto');
@@ -110,29 +125,80 @@ try {
   await garcom.waitForFunction(() => document.querySelector('[data-testid=mesa-5]')?.dataset.status === 'ocupada');
   ok('garçom deu o check de "Entregue" só na entrada');
 
-  // ---------------- Prato principal sai SOZINHO (sem o garçom precisar lembrar)
+  // ---------------- Prato principal sai SOZINHO (sem o garçom precisar lembrar); a sobremesa, não
   await garcom.click('[data-testid=mesa-5]');
   await garcom.click('[data-testid=ver-conta-mesa]');
   await garcom.waitForSelector('[data-testid=agenda-principal]');
   const agenda = await garcom.textContent('[data-testid=agenda-principal]');
   assert(/Sai sozinho às \d{2}:\d{2} \(em [45] min\)/.test(agenda), `garçom vê o envio automático do prato principal: "${agenda}"`);
   const agendaSob = await garcom.textContent('[data-testid=agenda-sobremesa]');
-  assert(/20 min depois que o prato principal ficar pronto/.test(agendaSob), `sobremesa: "${agendaSob}"`);
+  assert(/A cozinha prepara quando for a hora/.test(agendaSob), `sobremesa não desce sozinha: "${agendaSob}"`);
+  assert(
+    (await garcom.locator('[data-testid=liberar-sobremesa]:has-text("Cliente pediu a sobremesa")').count()) === 1 &&
+      (await garcom.locator('[data-testid=adiar-sobremesa]').count()) === 0,
+    'na sobremesa, o garçom só tem o aviso opcional "Cliente pediu a sobremesa"',
+  );
+  await garcom.locator('[data-testid=tempo-sobremesa]').scrollIntoViewIfNeeded();
+  await garcom.waitForFunction(() => !document.querySelector('div.fixed[aria-live=polite]'), null, { timeout: 10000 }); // avisos sumiram
   await shot(garcom, '10-garcom-tempos');
-  const strip = await cozinha.textContent('[data-testid=proximos-tempos]');
-  assert(strip.includes('Mesa 5 · Prato principal') && strip.includes('Sai sozinho'), 'cozinha vê o prato principal em "Próximos tempos", com contagem regressiva');
+  assert(
+    (await card5.getAttribute('data-situacao')) === 'waiting' && /sai às \d{2}:\d{2}/i.test(await card5.locator('[data-testid=curso-principal]').textContent()),
+    'cozinha vê no próprio cartão a hora em que o prato principal sai',
+  );
   await shot(cozinha, '12-cozinha-proximos');
   // Para não esperar 5 minutos no teste, o Admin encurta o intervalo para 0: o horário já passou e o prato sai sozinho.
   const adminRes = await fetch(`${server.base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: '3333' }) });
   const adminToken = (await adminRes.json()).token;
-  await fetch(`${server.base}/api/admin/settings`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-    body: JSON.stringify({ coursePrincipalDelay: 0 }),
-  });
-  await cozinha.waitForSelector('[data-testid=coluna-novo] article:has-text("Prato principal")');
-  const principal = await cozinha.textContent('[data-testid=coluna-novo] article:has-text("Prato principal")');
-  assert(principal.includes('Risotto alla Pera') && /tempo 2 de 3/i.test(principal), 'prato principal chegou sozinho na cozinha (tempo 2 de 3), sem nenhum toque do garçom');
+  const adminSettings = (body) =>
+    fetch(`${server.base}/api/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify(body),
+    });
+  await adminSettings({ coursePrincipalDelay: 0 });
+  await cozinha.waitForSelector(`${BOARD5} [data-testid=curso-principal][data-status=novo]`);
+  assert(
+    (await card5.getAttribute('data-situacao')) === 'active' && (await card5.locator('[data-testid=curso-entrada][data-feito=sim]').count()) === 1,
+    'prato principal chegou sozinho na cozinha, no mesmo cartão, com a entrada já riscada',
+  );
+  await card5.locator('[data-testid=acao-pedido]').click(); // Começar · prato principal
+  await cozinha.waitForSelector(`${BOARD5} [data-testid=curso-principal][data-status=preparando]`);
+  await card5.locator('[data-testid=acao-pedido]').click(); // Pronto · prato principal
+  await card5.waitFor({ state: 'detached' });
+  ok('prato principal pronto: o cartão sai do quadro (vai para "Finalizados")');
+  await garcom.waitForSelector('[data-testid=alerta-pronto]:has-text("Prato principal PRONTO")');
+  await garcom.click('[data-testid=alerta-pronto] button:has-text("Entregue")');
+  ok('garçom recebeu "Prato principal PRONTO" e deu o check de entregue');
+
+  // ---------------- Sobremesa: a cozinha começa quando quiser; o garçom recebe o "pronto"
+  assert((await dessert5.textContent()).includes('principal pronto às'), 'área de sobremesas mostra que o prato principal da mesa 5 já saiu');
+  await dessert5.locator('[data-testid=acao-sobremesa]').click(); // Começar
+  await cozinha.waitForSelector('[data-testid=area-sobremesas] article[data-status=preparando]:has-text("Mesa 5")');
+  ok('cozinha começou a sobremesa com um toque (direto em "Preparando")');
+  await dessert5.locator('[data-testid=acao-sobremesa]').click(); // Pronto
+  await dessert5.waitFor({ state: 'detached' });
+  await garcom.waitForSelector('[data-testid=alerta-pronto]:has-text("Sobremesa PRONTO")');
+  ok('sobremesa pronta: sai da área de sobremesas e o garçom recebe "Sobremesa PRONTO"');
+  await garcom.click('[data-testid=alerta-pronto] button:has-text("Entregue")');
+
+  // ---------------- Finalizados: consultar e devolver à fila
+  await cozinha.click('[data-testid=ver-finalizados]');
+  await cozinha.waitForSelector('[data-testid=lista-finalizados]');
+  const fin = await cozinha.textContent('[data-testid=lista-finalizados]');
+  assert(fin.includes('Mesa 5') && ['Entrada', 'Prato principal', 'Sobremesa'].every((x) => fin.includes(x)), 'cozinha consulta os finalizados (entrada, prato principal e sobremesa da mesa 5)');
+  await shot(cozinha, '16-cozinha-finalizados');
+  const rowSob = cozinha.locator('[data-testid^=finalizado-]:has-text("Mesa 5"):has-text("Sobremesa")');
+  await rowSob.locator('button:has-text("Voltar para a fila")').click();
+  await rowSob.waitFor({ state: 'detached' });
+  await cozinha.click('[data-testid=ver-pedidos]');
+  await cozinha.waitForSelector('[data-testid=area-sobremesas] article[data-status=preparando]:has-text("Mesa 5")');
+  ok('"Voltar para a fila": a sobremesa voltou para "Preparando" na cozinha');
+  await dessert5.locator('[data-testid=acao-sobremesa]').click(); // Pronto de novo
+  await dessert5.waitFor({ state: 'detached' });
+  await garcom.waitForSelector('[data-testid=alerta-pronto]:has-text("Sobremesa PRONTO")');
+  await garcom.click('[data-testid=alerta-pronto] button:has-text("Entregue")');
+  ok('refeita e pronta de novo: o garçom recebe outro "Sobremesa PRONTO"');
+  await adminSettings({ coursePrincipalDelay: 5 });
   await garcom.click('[data-testid=voltar-mesas]');
 
   // ---------------- Queda de internet no aparelho do garçom
@@ -191,6 +257,93 @@ try {
   await dono.waitForSelector('[data-testid=nova-secao]');
   assert((await dono.locator('[data-testid="secao-Outros"]:has-text("Taxa de rolha")').count()) === 1, 'Admin: seção "Outros" com a taxa de rolha');
   await shot(dono, '11-admin-cardapio');
+
+  // ---------------- Quadro cheio: muitos pedidos ao mesmo tempo, no MacBook e no tablet
+  const apiDevice = async (pin, name) => {
+    const r = await fetch(`${server.base}/api/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin, name, deviceId: randomUUID() }),
+    });
+    const { token } = await r.json();
+    const call = async (method, p, body) => {
+      const res = await fetch(`${server.base}${p}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(`${method} ${p}: ${JSON.stringify(data)}`);
+      return data;
+    };
+    return { get: (p) => call('GET', p), post: (p, b = {}) => call('POST', p, b) };
+  };
+  const gApi = await apiDevice('1111', 'Lia');
+  const kApi = await apiDevice('2222');
+  const menuList = (await gApi.get('/api/state')).menu;
+  const mid = (name) => menuList.find((m) => m.name === name).id;
+  const MC = 'Menu Completo';
+  const ROT = 'Rotolini di Zucchine';
+  const RIS = 'Risotto alla Pera e Gorgonzola con Polpette al Vino Rosso';
+  const TRA = 'Pasta al Pesto alla Trapanese con Polpette al Balsamico';
+  const ORT = "Pasta all'Ortolana con Polpette al Sugo";
+  const TIR = 'Tiramisu';
+  const CHE = 'Cheesecake alla Ricotta con Composta di Pomodorini';
+  const place = async (table, items) =>
+    (
+      await gApi.post('/api/orders', {
+        id: randomUUID(),
+        tableNumber: table,
+        clientCreatedAt: new Date().toISOString(),
+        items: items.map(([n, qty = 1, notes = '', comps]) => ({ menuItemId: mid(n), qty, notes, ...(comps ? { components: comps.map(mid) } : {}) })),
+      })
+    ).order;
+  const tpath = (o, course, action = 'status') => `/api/tickets/${encodeURIComponent(`${o.id}:${course}`)}/${action}`;
+  const kStart = (o, course) => kApi.post(tpath(o, course, 'start'));
+  const kReady = (o, course) => kApi.post(tpath(o, course), { from: 'preparando', to: 'pronto' });
+  await place(3, [[MC, 2, '', [ROT, RIS, TIR]]]);
+  const o4 = await place(4, [[ROT, 1, 'sem pimenta'], [TRA, 2]]);
+  await kStart(o4, 'unico');
+  const o6 = await place(6, [[MC, 1, '', [ROT, ORT, CHE]]]);
+  await kStart(o6, 'entrada');
+  await kReady(o6, 'entrada');
+  const o8 = await place(8, [[MC, 2, '', [ROT, TRA, TIR]]]);
+  await kStart(o8, 'entrada');
+  await kReady(o8, 'entrada');
+  await kStart(o8, 'principal');
+  const o10 = await place(10, [[MC, 1, '', [ROT, RIS, CHE]]]);
+  for (const c of ['entrada', 'principal']) {
+    await kStart(o10, c);
+    await kReady(o10, c);
+  }
+  const o11 = await place(11, [[MC, 3, '', [ROT, ORT, TIR]]]);
+  await gApi.post(tpath(o11, 'sobremesa', 'fire')); // garçom: "Cliente pediu a sobremesa"
+  await place(12, [[RIS, 1], [ORT, 1, 'sem queijo']]);
+  const o1 = await place(1, [[ROT, 3]]);
+  await kStart(o1, 'unico');
+  // O garçom leva à mesa o que já ficou pronto (limpa os alertas do celular dele).
+  for (const [o, c] of [[o6, 'entrada'], [o8, 'entrada'], [o10, 'entrada'], [o10, 'principal']]) await gApi.post(tpath(o, c), { from: 'pronto', to: 'entregue' });
+  await cozinha.waitForFunction(() => document.querySelectorAll('[data-testid=cozinha-pedidos] article').length >= 8);
+  const boardCount = await cozinha.locator('[data-testid=cozinha-pedidos] article').count();
+  const dessertCount = await cozinha.locator('[data-testid=area-sobremesas] article').count();
+  assert(boardCount >= 8 && dessertCount >= 5, `quadro cheio: ${boardCount} pedidos e ${dessertCount} sobremesas na mesma tela`);
+  const inView = await cozinha.evaluate(
+    () => Array.from(document.querySelectorAll('[data-testid=cozinha-pedidos] article')).filter((a) => a.getBoundingClientRect().bottom <= window.innerHeight).length,
+  );
+  assert(inView >= 8, `no MacBook (1440×900), ${inView} pedidos cabem na tela sem rolar`);
+  assert(
+    (await cozinha.locator('[data-testid=area-sobremesas] article[data-status=novo]:has-text("Mesa 11")').textContent()).includes('Garçom pediu'),
+    'sobremesa pedida pelo garçom aparece em destaque ("Garçom pediu") e no topo da área',
+  );
+  await shot(cozinha, '14-cozinha-macbook');
+  const tabletCtx = await browser.newContext({ viewport: { width: 1180, height: 820 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const tablet = await tabletCtx.newPage();
+  tablet.on('pageerror', (e) => errors.push(`tablet: ${e.message}`));
+  await login(tablet, server.base, '2222');
+  await tablet.waitForFunction(() => document.querySelectorAll('[data-testid=cozinha-pedidos] article').length >= 8);
+  await shot(tablet, '15-cozinha-tablet');
+  ok('tablet da cozinha mostra o mesmo quadro (com a área de sobremesas ao lado)');
+  await tabletCtx.close();
 
   // ---------------- Começar a operação do zero (Proprietário), com um celular offline guardando um pedido de teste
   await waiterCtx.setOffline(true);

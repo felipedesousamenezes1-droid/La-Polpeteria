@@ -94,12 +94,10 @@ function ConfigPanel() {
           </span>
           <QtyStepper value={cfg.coursePrincipalDelay ?? 5} onChange={(v) => setCfg({ ...cfg, coursePrincipalDelay: v })} min={0} max={120} />
         </div>
-        <div className="flex items-center justify-between py-2">
-          <span className="font-semibold">
-            Menu Completo: sobremesa sai sozinha <span className="block text-xs font-normal text-seppia">minutos depois que o prato principal fica pronto</span>
-          </span>
-          <QtyStepper value={cfg.courseSobremesaDelay ?? 20} onChange={(v) => setCfg({ ...cfg, courseSobremesaDelay: v })} min={0} max={120} />
-        </div>
+        <p className="py-2 text-sm text-seppia">
+          Menu Completo: a sobremesa <strong>não</strong> sai sozinha. Ela fica na área “Sobremesas do Menu” da cozinha, que começa quando for a hora (ou
+          quando o garçom tocar em “Cliente pediu a sobremesa”).
+        </p>
         <label className="flex min-h-12 items-center gap-3 font-semibold">
           <input type="checkbox" className="h-6 w-6 accent-basilico-700" checked={cfg.serviceDefault ?? true} onChange={(e) => setCfg({ ...cfg, serviceDefault: e.target.checked })} />
           Incluir a taxa de serviço automaticamente nas mesas novas

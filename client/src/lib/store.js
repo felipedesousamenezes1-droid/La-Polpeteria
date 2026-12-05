@@ -471,6 +471,18 @@ export const actions = {
     applyOrder(r.order, 0);
     return r.order;
   },
+  /** Cozinha começa um tempo com um toque (sobremesa do Menu ou tempo puxado antes): vai direto para "Preparando". */
+  async startTicket(ticket) {
+    const r = await api(`/api/tickets/${encodeURIComponent(ticket.id)}/start`, { method: 'POST' });
+    applyOrder(r.order, 0);
+    return r.order;
+  },
+  /** Cozinha devolve à fila um prato já finalizado (pronto ou entregue). */
+  async requeueTicket(ticket) {
+    const r = await api(`/api/tickets/${encodeURIComponent(ticket.id)}/requeue`, { method: 'POST' });
+    applyOrder(r.order, 0);
+    return r.order;
+  },
   /** Exceção opcional: adiar um tempo que ainda aguarda. */
   async postponeTicket(ticket, minutes = 10) {
     const r = await api(`/api/tickets/${encodeURIComponent(ticket.id)}/postpone`, { method: 'POST', body: { minutes } });

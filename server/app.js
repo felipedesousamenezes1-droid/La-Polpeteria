@@ -149,6 +149,12 @@ export async function createApp(config = loadConfig(), { logger = console } = {}
   api.post('/tickets/:id/fire', allow('garcom', 'caixa', 'cozinha'), (req, res) => {
     res.json({ order: services.fireTicket(req.actor, req.params.id) });
   });
+  api.post('/tickets/:id/start', allow('cozinha'), (req, res) => {
+    res.json({ order: services.startTicket(req.actor, req.params.id) });
+  });
+  api.post('/tickets/:id/requeue', allow('cozinha'), (req, res) => {
+    res.json({ order: services.requeueTicket(req.actor, req.params.id) });
+  });
   api.post('/tickets/:id/postpone', allow('garcom', 'caixa', 'cozinha'), (req, res) => {
     res.json({ order: services.postponeTicket(req.actor, req.params.id, req.body?.minutes ?? 10) });
   });

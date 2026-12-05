@@ -85,6 +85,8 @@ export function createServices({ db, audit, auth, emit = () => {} }) {
       ready_at = CASE WHEN @to = 'pronto' AND @from = 'preparando' THEN @now ELSE ready_at END
       WHERE id = @id AND status = @from`),
     setSchedule: db.prepare('UPDATE kitchen_tickets SET scheduled_at = ? WHERE id = ?'),
+    requeueTicket: db.prepare(`UPDATE kitchen_tickets SET status = 'preparando', status_changed_at = @now
+      WHERE id = @id AND status IN ('pronto', 'entregue')`),
     postponeTicket: db.prepare("UPDATE kitchen_tickets SET extra_delay_min = extra_delay_min + ? WHERE id = ? AND status = 'aguardando'"),
     fireTicket: db.prepare(`UPDATE kitchen_tickets SET status = 'novo', fired_at = @now, status_changed_at = @now
       WHERE id = @id AND status = 'aguardando'`),
@@ -564,14 +566,15 @@ export function createServices({ db, audit, auth, emit = () => {} }) {
   }
 
   /**
-   * Agendador dos tempos: o próximo tempo sai SOZINHO depois que o anterior fica pronto
-   * (prato principal: X min após a entrada; sobremesa: Y min após o principal; mais adiamentos).
-   * Se o tempo anterior foi cancelado (ou não existe), sai na hora. Conta fechada não dispara nada.
-   * Roda após mudanças na cozinha e periodicamente; o horário fica gravado (sobrevive a reinícios).
+   * Agendador dos tempos: o prato principal sai SOZINHO X min depois que a entrada fica pronta
+   * (mais adiamentos). Se o tempo anterior foi cancelado (ou não existe), sai na hora.
+   * A sobremesa do Menu NÃO sai sozinha: a cozinha começa quando quiser (ou o garçom avisa).
+   * Conta fechada não dispara nada. Roda após mudanças na cozinha e periodicamente;
+   * o horário fica gravado (sobrevive a reinícios).
    */
   function runScheduler(now = new Date()) {
     const cfg = settings();
-    const delay = { entrada: 0, unico: 0, principal: cfg.coursePrincipalDelay, sobremesa: cfg.courseSobremesaDelay };
+    const delay = { principal: cfg.coursePrincipalDelay };
     const nowIsoStr = now.toISOString();
     const orders = loadOrders("id IN (SELECT order_id FROM kitchen_tickets WHERE status = 'aguardando')");
     const changed = new Set();
@@ -580,6 +583,15 @@ export function createServices({ db, audit, auth, emit = () => {} }) {
         if (q.tabById.get(o.tabId)?.status === 'closed') continue;
         for (const t of o.tickets) {
           if (t.status !== 'aguardando' || t.fullyCancelled) continue;
+          // Sobremesa do Menu não desce sozinha: fica na área de sobremesas até a cozinha começar
+          // (ou o garçom pedir). Agendamentos antigos de sobremesa são desfeitos.
+          if (t.course === 'sobremesa') {
+            if (t.scheduledAt) {
+              q.setSchedule.run(null, t.id);
+              changed.add(o.id);
+            }
+            break;
+          }
           const prev = o.tickets.filter((x) => x.tempo < t.tempo && !x.fullyCancelled).pop();
           let due = null;
           if (!prev) due = nowIsoStr;
@@ -601,6 +613,23 @@ export function createServices({ db, audit, auth, emit = () => {} }) {
     })();
     for (const id of changed) emit('order:upsert', getOrder(id));
     return changed;
+  }
+
+  /** Cozinha devolve à fila um prato já finalizado (pronto ou entregue): volta para "Preparando". */
+  function requeueTicket(actor, ticketId) {
+    let orderId;
+    db.transaction(() => {
+      const { t, order, ticket } = ticketContext(ticketId);
+      orderId = order.id;
+      if (t.status !== 'pronto' && t.status !== 'entregue') throw new HttpError(409, 'NOT_FINISHED', 'Este prato ainda não foi finalizado.');
+      if (ticket.fullyCancelled) throw new HttpError(409, 'ORDER_CANCELLED', 'Este prato foi totalmente cancelado.');
+      q.requeueTicket.run({ id: ticketId, now: nowIso() });
+      audit.log(actor, 'ticket.requeue', 'order', order.id, { seq: order.seq, mesa: order.tableNumber, tempo: ticket.label, de: t.status, para: 'preparando' });
+    })();
+    runScheduler(); // se o tempo seguinte ainda não saiu, o horário dele é recalculado
+    const order = getOrder(orderId);
+    emit('order:upsert', order);
+    return order;
   }
 
   /** Exceção opcional: adiar o próximo tempo (cliente demorando). */
@@ -631,6 +660,33 @@ export function createServices({ db, audit, auth, emit = () => {} }) {
       if (ticket.fullyCancelled) throw new HttpError(409, 'ORDER_CANCELLED', 'Este prato foi totalmente cancelado.');
       changed = q.fireTicket.run({ id: ticketId, now: nowIso() }).changes;
       if (changed) audit.log(actor, 'ticket.fire', 'order', order.id, { seq: order.seq, mesa: order.tableNumber, tempo: ticket.label });
+    })();
+    const order = getOrder(orderId);
+    if (changed) emit('order:upsert', order);
+    return order;
+  }
+
+  /**
+   * Cozinha começa um tempo com um toque (sobremesa do Menu, ou tempo puxado antes da hora):
+   * "aguardando" ou "novo" passa direto para "Preparando", numa única transação.
+   * Toque repetido ou de outro aparelho não faz nada.
+   */
+  function startTicket(actor, ticketId) {
+    let orderId;
+    let changed = false;
+    db.transaction(() => {
+      const { t, order, ticket } = ticketContext(ticketId);
+      orderId = order.id;
+      if (t.status !== 'aguardando' && t.status !== 'novo') return;
+      if (ticket.fullyCancelled) throw new HttpError(409, 'ORDER_CANCELLED', 'Este prato foi totalmente cancelado.');
+      const now = nowIso();
+      if (t.status === 'aguardando') {
+        q.fireTicket.run({ id: ticketId, now });
+        audit.log(actor, 'ticket.fire', 'order', order.id, { seq: order.seq, mesa: order.tableNumber, tempo: ticket.label });
+      }
+      q.setTicketStatus.run({ id: ticketId, from: 'novo', to: 'preparando', now });
+      audit.log(actor, 'ticket.status', 'order', order.id, { seq: order.seq, mesa: order.tableNumber, tempo: ticket.label, de: t.status, para: 'preparando' });
+      changed = true;
     })();
     const order = getOrder(orderId);
     if (changed) emit('order:upsert', order);
@@ -1342,6 +1398,8 @@ export function createServices({ db, audit, auth, emit = () => {} }) {
     setTicketStatus,
     fireTicket,
     postponeTicket,
+    requeueTicket,
+    startTicket,
     runScheduler,
     cancelItem,
     requestBill,

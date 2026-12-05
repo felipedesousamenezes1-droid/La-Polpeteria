@@ -269,24 +269,35 @@ export default function TabOrders({ table, tab, onBack }) {
                         <p className="mb-1 text-sm font-semibold text-basilico-800" data-testid={`agenda-${t.course}`}>
                           {scheduleText(t, o, s.settings, now)}
                         </p>
-                        <div className="flex gap-2">
+                        {t.course === 'sobremesa' ? (
                           <button
-                            className="btn-ghost !min-h-10 flex-1 text-sm"
+                            className="btn-ghost !min-h-10 w-full text-sm"
                             disabled={working === t.id}
-                            onClick={() => ticketAction(t, () => actions.fireTicket(t), `Mesa ${table}: ${t.label.toLowerCase()} enviado agora`)}
+                            onClick={() => ticketAction(t, () => actions.fireTicket(t), `Mesa ${table}: cozinha avisada de que o cliente pediu a sobremesa`)}
                             data-testid={`liberar-${t.course}`}
                           >
-                            Enviar agora
+                            Cliente pediu a sobremesa
                           </button>
-                          <button
-                            className="btn-ghost !min-h-10 flex-1 text-sm"
-                            disabled={working === t.id}
-                            onClick={() => ticketAction(t, () => actions.postponeTicket(t, 10), `Mesa ${table}: ${t.label.toLowerCase()} adiado 10 min`)}
-                            data-testid={`adiar-${t.course}`}
-                          >
-                            Adiar 10 min
-                          </button>
-                        </div>
+                        ) : (
+                          <div className="flex gap-2">
+                            <button
+                              className="btn-ghost !min-h-10 flex-1 text-sm"
+                              disabled={working === t.id}
+                              onClick={() => ticketAction(t, () => actions.fireTicket(t), `Mesa ${table}: ${t.label.toLowerCase()} enviado agora`)}
+                              data-testid={`liberar-${t.course}`}
+                            >
+                              Enviar agora
+                            </button>
+                            <button
+                              className="btn-ghost !min-h-10 flex-1 text-sm"
+                              disabled={working === t.id}
+                              onClick={() => ticketAction(t, () => actions.postponeTicket(t, 10), `Mesa ${table}: ${t.label.toLowerCase()} adiado 10 min`)}
+                              data-testid={`adiar-${t.course}`}
+                            >
+                              Adiar 10 min
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                     {!t.fullyCancelled && t.status === 'pronto' && (
