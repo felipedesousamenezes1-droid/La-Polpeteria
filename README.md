@@ -14,6 +14,10 @@ Sistema de pedidos em tempo real para salão e cozinha. O garçom lança o pedid
 | --- | --- | --- |
 | ![Tempos](docs/capturas/10-garcom-tempos.png) | ![Admin](docs/capturas/11-admin-cardapio.png) | ![Relatórios](docs/capturas/09-proprietario-painel.png) |
 
+| Modo treino: entrada | Modo treino: garçom | Modo treino: cozinha |
+| --- | --- | --- |
+| ![Entrada no treino](docs/capturas/17-modo-treino-entrada.png) | ![Garçom em treino](docs/capturas/18-modo-treino-garcom.png) | ![Cozinha em treino](docs/capturas/19-modo-treino-cozinha.png) |
+
 ## Como rodar (um comando)
 
 Pré-requisito: [Node.js](https://nodejs.org) 20 ou superior (recomendado 22 LTS).
@@ -112,6 +116,20 @@ Depois dos testes e antes de abrir para clientes, o **Proprietário** entra em *
 5. começa uma auditoria nova, cujo primeiro registro é a própria limpeza (quem, quando e qual backup);
 6. **desativa a opção**: a partir daí os dados reais não podem ser apagados. Em caso excepcional, ela só volta definindo a variável `ALLOW_RESET=1` no servidor.
 
+### Modo treino (testar sem salvar nada)
+
+Para testar o sistema ou treinar alguém **com o restaurante funcionando**, marque **"Modo treino"** na tela de entrada e digite o PIN de sempre. Enquanto estiver em treino:
+
+- uma **faixa azul listrada** fica sempre no topo da tela ("MODO TREINO · nada é salvo nem entra nos relatórios"), e a aba do navegador mostra "TREINO";
+- os pedidos, contas, a cozinha, o caixa e os relatórios do treino ficam num **banco separado, só na memória do servidor**. Nada vai para o banco real, para os backups, para as exportações ou para os relatórios reais;
+- a **cozinha de verdade não vê** os pedidos de treino, e os aparelhos de treino não veem os pedidos reais. Para testar o caminho completo, entre em treino também no aparelho da cozinha (de preferência outro aparelho, ou outra aba, para não tirar a cozinha real do ar);
+- o treino usa o mesmo cardápio e os mesmos PINs da operação real. Trocar PIN, fazer backup e zerar dados ficam bloqueados no treino;
+- **"Recomeçar treino"** (na faixa azul) apaga todo o movimento de treino em todos os aparelhos de treino. Reiniciar o servidor (por exemplo, ao publicar uma nova versão) também apaga o treino;
+- o treino vale só na aba (ou no aplicativo) em que se entrou e termina ao **Sair**. Os pedidos de treino guardados no aparelho são descartados;
+- se houver um pedido real aguardando envio no aparelho, o modo treino fica indisponível até esse pedido ser enviado.
+
+Proteções no envio: cada pedido guardado no aparelho é marcado como "treino" ou "real" e só é enviado no mesmo modo em que foi feito. O servidor também recusa qualquer pedido de treino que chegue à operação real (e vice-versa).
+
 ### Restaurar um backup
 
 1. Pare o servidor (Ctrl+C).
@@ -176,8 +194,8 @@ Entre com o PIN do Proprietário. A tela **Relatórios** tem dois painéis:
 ## Testes
 
 ```bash
-npm test       # 44 testes: pedidos, tempos da cozinha, sobremesas, finalizados, taxa de serviço, cardápio editável, relatórios e os 5 cenários críticos
-npm run e2e    # navegador real (48 verificações): garçom, cozinha (MacBook e tablet), caixa, Proprietário e Admin, com queda de rede
+npm test       # 47 testes: pedidos, tempos da cozinha, sobremesas, finalizados, taxa de serviço, cardápio editável, relatórios, modo treino e os 5 cenários críticos
+npm run e2e    # navegador real (62 verificações): garçom, cozinha (MacBook e tablet), caixa, Proprietário e Admin, com queda de rede e modo treino
 ```
 
 `npm test` sobe o servidor real em processos separados e cobre:
@@ -187,6 +205,8 @@ npm run e2e    # navegador real (48 verificações): garçom, cozinha (MacBook e
 3. **Reinício do servidor com pedidos abertos:** queda brusca (`SIGKILL`) e reinício normal. Estado idêntico, integridade do arquivo, cadeia de auditoria válida, reconexão automática dos aparelhos e envio do pedido que estava pendente.
 4. **Dois garçons na mesma mesa:** 20 pedidos simultâneos em mesa livre caem numa única conta, cada um intacto e com o autor certo.
 5. **Conferência:** total do caixa = soma dos itens enviados − cancelados, centavo a centavo, com troca de preço no meio, cancelamentos parciais e totais, Menu Completo, fechamento, bloqueios e reabertura.
+
+Também cobre o **modo treino**: pedidos, contas, cozinha e relatórios de treino não alteram nada na operação real (estado, relatório, auditoria e o próprio arquivo do banco são conferidos), os avisos em tempo real não se cruzam, a fila do aparelho só envia cada pedido no seu modo, e o treino desaparece quando o servidor reinicia.
 
 O `npm run e2e` requer Playwright com Chromium (`npx playwright install chromium`).
 
@@ -213,6 +233,7 @@ server/          Express + Socket.IO + SQLite
   backup.js      backups e exportações CSV/JSON
   catalog.js     cardápio oficial e sincronização do banco
   seed.js        configurações iniciais e atualizações de dados
+  training.js    modo treino: banco separado, só na memória
 client/          React + Vite + Tailwind (PWA)
   src/lib/outbox-core.js   fila offline + envio HTTP (mesmo código usado nos testes)
   src/lib/store.js         estado, tempo real versionado, sessão

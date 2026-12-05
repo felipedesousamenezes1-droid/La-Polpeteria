@@ -15,6 +15,7 @@ const TABS = [
 // ------------------------------------------------------------------ Configurações
 
 function PinRow({ role }) {
+  const training = !!useAppState().session?.training;
   const [pin, setPin] = useState('');
   const [confirm, setConfirm] = useState(false);
   async function save() {
@@ -31,8 +32,8 @@ function PinRow({ role }) {
   return (
     <div className="flex flex-wrap items-center gap-2 py-2">
       <span className="w-24 font-semibold">{ROLE_LABELS[role]}</span>
-      <input className="input !w-40" inputMode="numeric" maxLength={8} placeholder="Novo PIN" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} />
-      <button className="btn-ghost" disabled={pin.length < 4} onClick={() => setConfirm(true)}>
+      <input className="input !w-40" inputMode="numeric" maxLength={8} placeholder={training ? 'Não no treino' : 'Novo PIN'} disabled={training} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} />
+      <button className="btn-ghost" disabled={training || pin.length < 4} onClick={() => setConfirm(true)}>
         Salvar PIN
       </button>
       <ConfirmDialog
@@ -115,6 +116,7 @@ function ConfigPanel() {
       <section className="card p-4">
         <h3 className="mb-1 font-serif text-xl font-bold">PINs de acesso</h3>
         <p className="mb-2 text-sm text-seppia">De 4 a 8 dígitos; cada perfil precisa de um PIN diferente. Os PINs ficam guardados criptografados (hash).</p>
+        {s.session?.training && <p className="mb-2 text-sm font-semibold text-treino-700">No modo treino os PINs não podem ser trocados (o treino usa os mesmos PINs da operação real).</p>}
         {['garcom', 'cozinha', 'caixa', 'admin', ...(s.session?.role === 'dono' ? ['dono'] : [])].map((r) => (
           <PinRow key={r} role={r} />
         ))}
@@ -252,7 +254,7 @@ function BackupPanel() {
           <h3 className="font-serif text-xl font-bold">Backups automáticos</h3>
           <button
             className="btn-primary"
-            disabled={busy}
+            disabled={busy || data?.training}
             onClick={async () => {
               setBusy(true);
               try {
@@ -269,7 +271,8 @@ function BackupPanel() {
             Fazer backup agora
           </button>
         </div>
-        {data && (
+        {data?.training && <p className="text-sm font-semibold text-treino-700">No modo treino não há backup: nada do treino é gravado. Os backups da operação real continuam normalmente.</p>}
+        {data && !data.training && (
           <>
             <p className="mb-2 text-sm text-seppia">
               A cada 10 minutos (quando houve movimento), mantendo os últimos {data.keep}. Pasta: <code className="break-all">{data.dir}</code>

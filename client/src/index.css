@@ -42,6 +42,13 @@
   /* Texto */
   --color-inchiostro: #2a221d;
   --color-seppia: #6b5a4c;
+
+  /* Modo treino: azul, que não existe na marca, para nunca ser confundido com a operação real */
+  --color-treino-50: #eef3ff;
+  --color-treino-100: #dce6ff;
+  --color-treino-600: #2c56c9;
+  --color-treino-700: #2045a6;
+  --color-treino-800: #18357f;
 }
 
 @layer base {
@@ -98,6 +105,10 @@
 }
 @utility label {
   @apply mb-1 block text-sm font-semibold text-seppia;
+}
+/* Faixa listrada do modo treino */
+@utility faixa-treino {
+  background: repeating-linear-gradient(-45deg, var(--color-treino-700) 0 16px, var(--color-treino-800) 16px 32px);
 }
 @utility tricolore {
   background: linear-gradient(

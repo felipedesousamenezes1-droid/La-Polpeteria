@@ -6,10 +6,12 @@ import { uuid } from './util.js';
 import { playAlert } from './sound.js';
 
 const SESSION_KEY = 'polpeteria.session';
+const TRAINING_SESSION_KEY = 'polpeteria.treino.session';
 const DEVICE_KEY = 'polpeteria.deviceId';
 const DRAFTS_KEY = 'polpeteria.drafts';
 const SCREEN_KEY = 'polpeteria.screen';
 const CACHE_KEY = 'polpeteria.cache';
+const RESET_KEY = 'polpeteria.resetId';
 export const NAME_KEY = 'polpeteria.lastName';
 
 function readJson(key, fallback) {
@@ -29,6 +31,33 @@ function writeJson(key, value) {
   }
 }
 
+/**
+ * Modo treino: rascunhos, cópia offline e marca de "dados zerados" ficam em chaves próprias
+ * ("polpeteria.treino.*"), para nunca se misturarem com os da operação real.
+ */
+function modeKey(key, session = state.session) {
+  return session?.training ? key.replace('polpeteria.', 'polpeteria.treino.') : key;
+}
+
+/** A sessão de treino vale só nesta aba (sessionStorage); a real fica guardada no aparelho (localStorage). */
+function readSession() {
+  try {
+    const training = sessionStorage.getItem(TRAINING_SESSION_KEY);
+    if (training) return JSON.parse(training);
+  } catch {
+    /* sem armazenamento */
+  }
+  return readJson(SESSION_KEY, null);
+}
+function saveSession(session) {
+  if (!session?.training) return writeJson(SESSION_KEY, session);
+  try {
+    sessionStorage.setItem(TRAINING_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    /* sem armazenamento: o treino dura enquanto a tela estiver aberta */
+  }
+}
+
 export function deviceId() {
   let id = localStorage.getItem(DEVICE_KEY);
   if (!id) {
@@ -40,8 +69,9 @@ export function deviceId() {
 
 // ------------------------------------------------------------------ estado
 
+const initialSession = readSession();
 let state = {
-  session: readJson(SESSION_KEY, null),
+  session: initialSession,
   screen: localStorage.getItem(SCREEN_KEY) || null,
   online: typeof navigator === 'undefined' ? true : navigator.onLine,
   connected: false,
@@ -56,7 +86,7 @@ let state = {
   serverOffset: 0,
   outbox: { list: [], pending: 0, rejected: 0 },
   storageKind: null,
-  drafts: readJson(DRAFTS_KEY, {}),
+  drafts: readJson(modeKey(DRAFTS_KEY, initialSession), {}),
   toasts: [],
   readyAlerts: [],
 };
@@ -110,7 +140,8 @@ export class ApiError extends Error {
 export class NetworkError extends Error {}
 
 export async function api(path, { method = 'GET', body, timeout = 10000 } = {}) {
-  const token = state.session?.token;
+  const session = state.session;
+  const token = session?.token;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
@@ -136,6 +167,8 @@ export async function api(path, { method = 'GET', body, timeout = 10000 } = {}) 
       // Resposta cortada no meio: não sabemos se gravou. Tratar como falha de rede (reenvio é seguro).
       if (res.ok) throw new NetworkError('Resposta incompleta do servidor');
     }
+    // A resposta pertence à sessão que fez a chamada: se o aparelho saiu ou trocou de modo (treino ↔ real) no meio, é ignorada.
+    if (state.session !== session) throw new NetworkError('Sessão encerrada durante a operação');
     if (!res.ok) {
       if (res.status === 401 && path !== '/api/login') handleUnauthorized();
       throw new ApiError(res.status, data?.error || `HTTP_${res.status}`, data?.message || `Erro ${res.status}`, data);
@@ -193,7 +226,7 @@ function mergeSnapshot(collection, list, rev) {
 function saveCache() {
   const activeTabs = Object.values(state.tabs).filter((t) => t.status !== 'closed');
   const ids = new Set(activeTabs.map((t) => t.id));
-  writeJson(CACHE_KEY, {
+  writeJson(modeKey(CACHE_KEY), {
     rev: state.rev,
     today: state.today,
     settings: state.settings,
@@ -206,44 +239,61 @@ function saveCache() {
 }
 
 function hydrateFromCache() {
-  const c = readJson(CACHE_KEY, null);
+  const c = readJson(modeKey(CACHE_KEY), null);
   if (!c || !state.session) return;
   const byId = (list) => Object.fromEntries(list.map((e) => [e.id, { ...e, _rev: 0 }]));
   set({ loaded: true, rev: 0, today: c.today, settings: c.settings, menu: c.menu, categories: c.categories || [], tabs: byId(c.tabs), orders: byId(c.orders) });
 }
 
-const RESET_KEY = 'polpeteria.resetId';
-
-/**
- * O Proprietário apagou os dados de teste no servidor: o aparelho esquece pedidos/contas locais,
- * rascunhos e a fila de envio anteriores ao início da operação (nada de teste é reenviado).
- */
 /**
  * Descarta da fila local o que foi criado ANTES do início da operação (horários comparados no relógio do
  * servidor, com 5 s de folga), preservando qualquer pedido real feito depois.
+ * Só mexe nos pedidos do modo atual: o treino nunca apaga pedido real, e vice-versa.
  */
 function purgeTestEntries(startIso, offset = state.serverOffset) {
   if (!startIso || !outbox) return Promise.resolve();
   const cutoff = Date.parse(startIso) - 5000;
-  return outbox.purgeWhere((e) => (e.createdServerAt ?? e.createdAt + (offset || 0)) < cutoff);
+  const training = isTraining(); // modo fixado no início: não muda no meio da limpeza
+  return outbox.purgeWhere((e) => !!e.training === training && (e.createdServerAt ?? e.createdAt + (offset || 0)) < cutoff);
 }
 
+/**
+ * O Proprietário apagou os dados de teste no servidor (ou o treino foi recomeçado): o aparelho esquece
+ * pedidos/contas locais, rascunhos e a fila de envio anteriores ao início (nada antigo é reenviado).
+ */
 async function applyServerReset(settings, offset) {
+  const session = state.session;
   try {
     await purgeTestEntries(settings?.operationStartedAt, offset);
   } catch (err) {
     console.warn('Falha ao limpar a fila local', err);
   }
-  writeJson(DRAFTS_KEY, null);
-  writeJson(CACHE_KEY, null);
+  if (state.session !== session) return; // saiu ou trocou de modo durante a limpeza: não mexe na sessão nova
+  writeJson(modeKey(DRAFTS_KEY), null);
+  writeJson(modeKey(CACHE_KEY), null);
   set({ orders: {}, tabs: {}, rev: 0, drafts: {}, readyAlerts: [] });
 }
 
-let refreshing = null;
+/** Aviso de "dados apagados" (tempo real ou resposta do botão). Aplica uma vez só por apagamento. */
+async function applyResetNotice({ resetId, at }) {
+  const session = state.session;
+  const resetKey = modeKey(RESET_KEY, session);
+  if (!session || localStorage.getItem(resetKey) === resetId) return;
+  await applyServerReset({ operationStartedAt: at });
+  if (state.session !== session) return;
+  localStorage.setItem(resetKey, resetId);
+  toast(session.training ? 'Treino recomeçado: pedidos e contas de treino apagados.' : 'Dados de teste apagados. A operação começou do zero.', 'ok', 6000);
+  refreshState();
+}
+
+let refreshing = null; // { session, promise }: uma sincronização por vez, sempre da sessão atual
 export function refreshState() {
-  if (!state.session) return Promise.resolve();
-  if (refreshing) return refreshing;
-  refreshing = (async () => {
+  const session = state.session;
+  if (!session) return Promise.resolve();
+  if (refreshing?.session === session) return refreshing.promise;
+  const run = { session, promise: null };
+  refreshing = run;
+  run.promise = (async () => {
     const t0 = Date.now();
     try {
       const s = await api('/api/state');
@@ -251,10 +301,12 @@ export function refreshState() {
       // Dados de teste apagados enquanto este aparelho estava desligado/offline?
       const offset = new Date(s.serverTime).getTime() - (t0 + t1) / 2;
       const serverReset = s.settings?.resetId || 'none';
-      const knownReset = localStorage.getItem(RESET_KEY);
+      const resetKey = modeKey(RESET_KEY, session);
+      const knownReset = localStorage.getItem(resetKey);
       if (knownReset && knownReset !== serverReset) await applyServerReset(s.settings, offset);
       else await purgeTestEntries(s.settings?.operationStartedAt, offset);
-      localStorage.setItem(RESET_KEY, serverReset);
+      if (state.session !== session) return; // saiu ou trocou de modo enquanto limpava
+      localStorage.setItem(resetKey, serverReset);
       const prevOrders = state.orders;
       const orders = mergeSnapshot('orders', s.orders, s.rev);
       const tabs = mergeSnapshot('tabs', s.tabs, s.rev);
@@ -276,10 +328,10 @@ export function refreshState() {
     } catch (err) {
       if (!(err instanceof NetworkError)) console.warn('Falha ao sincronizar', err);
     } finally {
-      refreshing = null;
+      if (refreshing === run) refreshing = null;
     }
   })();
-  return refreshing;
+  return run.promise;
 }
 
 // ------------------------------------------------------------------ tempo real
@@ -305,12 +357,7 @@ function connectSocket() {
     await refreshState(); // sincroniza (e descarta testes antigos) antes de reenviar a fila
     outbox?.retryNow();
   });
-  socket.on('system:reset', async ({ data }) => {
-    await applyServerReset({ operationStartedAt: data.at });
-    localStorage.setItem(RESET_KEY, data.resetId);
-    toast('Dados de teste apagados. A operação começou do zero.', 'ok', 6000);
-    refreshState();
-  });
+  socket.on('system:reset', ({ data }) => applyResetNotice(data));
   socket.on('disconnect', () => {
     synced = false; // ao voltar, sincroniza antes de reenviar a fila
     set({ connected: false });
@@ -332,19 +379,52 @@ let outbox = null;
 let synced = false;
 const SENDER_ROLES = ['garcom', 'caixa', 'admin', 'dono'];
 
+const isTraining = () => !!state.session?.training;
+/** Pedido da fila pertence ao modo atual? Pedido de treino só sai no treino; pedido real, só na operação real. */
+const sameMode = (entry) => !!entry.training === isTraining();
+
+/** A tela mostra só os pedidos do modo atual (o treino nunca exibe nem reenvia pedido real, e vice-versa). */
+function publishOutbox(snap = outbox?.snapshot()) {
+  if (!snap) return;
+  const list = snap.list.filter(sameMode);
+  set({
+    outbox: {
+      list,
+      pending: list.filter((e) => e.status === 'pending').length,
+      rejected: list.filter((e) => e.status === 'rejected').length,
+    },
+  });
+}
+
+/** Descarta do aparelho a fila do treino (o treino não deixa pedidos guardados). */
+function dropTrainingEntries() {
+  return outbox ? outbox.purgeWhere((e) => e.training).catch((err) => console.warn('Falha ao limpar a fila do treino', err)) : Promise.resolve();
+}
+
 async function initOutbox() {
   const storage = await createDeviceStorage();
+  let sendingSession = null; // sessão usada no envio em andamento (os envios são um de cada vez)
   outbox = createOutbox({
     storage,
-    send: createHttpSender({ getToken: () => state.session?.token, onUnauthorized: () => handleUnauthorized() }),
+    send: createHttpSender({
+      getToken: () => {
+        sendingSession = state.session;
+        return state.session?.token;
+      },
+      // Recusa de uma sessão que já saiu (ex.: trocou de modo no meio do envio) não derruba a sessão nova.
+      onUnauthorized: () => state.session === sendingSession && handleUnauthorized(),
+    }),
     // Só envia depois da primeira sincronização (garante que pedidos de teste antigos já foram descartados).
     canSend: () => synced && !!state.session && SENDER_ROLES.includes(state.session.role),
-    onChange: (snap) => set({ outbox: snap }),
+    canSendEntry: sameMode,
+    onChange: (snap) => publishOutbox(snap),
     onSent: (entry, result) => {
+      if (!sameMode(entry)) return;
       if (result.order) applyOrder(result.order, 0);
       toast(`Mesa ${entry.tableNumber}: pedido #${result.order?.seq ?? ''} enviado ✓`, 'ok');
     },
     onRejected: (entry) => {
+      if (!sameMode(entry)) return;
       playAlert();
       toast(`Mesa ${entry.tableNumber}: pedido NÃO aceito — ${entry.lastError?.message}`, 'error', 9000);
     },
@@ -362,14 +442,20 @@ export const outboxActions = {
 
 // ------------------------------------------------------------------ sessão
 
-export async function login(pin, name) {
-  const res = await api('/api/login', { method: 'POST', body: { pin, name, deviceId: deviceId() } });
-  const session = { token: res.token, role: res.role, name: res.name };
-  writeJson(SESSION_KEY, session);
+/** training: entra no modo treino (banco separado no servidor; nada é salvo na operação real). */
+export async function login(pin, name, { training = false } = {}) {
+  const res = await api('/api/login', { method: 'POST', body: { pin, name, deviceId: deviceId(), ...(training ? { treino: true } : {}) } });
+  // Só fica em modo treino se o servidor confirmou, e nunca entra na operação real achando que é treino.
+  if (training !== (res.training === true)) throw new Error('O servidor não confirmou o modo treino. Tente novamente.');
+  const session = { token: res.token, role: res.role, name: res.name, ...(training ? { training: true } : {}) };
+  saveSession(session);
   if (name) localStorage.setItem(NAME_KEY, name);
   const screen = res.role === 'admin' ? 'admin' : res.role;
   localStorage.setItem(SCREEN_KEY, screen);
-  set({ session, screen, loaded: false, orders: {}, tabs: {}, readyAlerts: [] });
+  synced = false;
+  set({ session, screen, loaded: false, orders: {}, tabs: {}, readyAlerts: [], drafts: readJson(modeKey(DRAFTS_KEY, session), {}) });
+  await dropTrainingEntries(); // restos de um treino anterior
+  publishOutbox();
   connectSocket();
   outbox?.retryNow();
   return session;
@@ -385,20 +471,50 @@ export async function logout() {
 }
 
 function clearSession() {
-  writeJson(SESSION_KEY, null);
-  writeJson(CACHE_KEY, null);
+  const wasTraining = isTraining();
+  if (wasTraining) {
+    // O treino não deixa rastro: rascunhos, cópia offline e fila de treino deste aparelho são descartados.
+    try {
+      sessionStorage.removeItem(TRAINING_SESSION_KEY);
+      localStorage.removeItem(modeKey(RESET_KEY));
+    } catch {
+      /* sem armazenamento */
+    }
+    writeJson(modeKey(DRAFTS_KEY), null);
+    writeJson(modeKey(CACHE_KEY), null);
+  } else {
+    writeJson(SESSION_KEY, null);
+    writeJson(CACHE_KEY, null);
+  }
   if (socket) {
     socket.removeAllListeners();
     socket.disconnect();
     socket = null;
   }
-  set({ session: null, connected: false, loaded: false, orders: {}, tabs: {}, readyAlerts: [] });
+  synced = false;
+  set({ session: null, connected: false, loaded: false, orders: {}, tabs: {}, readyAlerts: [], drafts: readJson(DRAFTS_KEY, {}) });
+  if (wasTraining) dropTrainingEntries();
+  publishOutbox();
 }
 
 function handleUnauthorized() {
   if (!state.session) return;
+  const wasTraining = isTraining();
   clearSession();
-  toast('Sessão encerrada. Entre novamente com o PIN. Pedidos pendentes continuam salvos neste aparelho.', 'error', 8000);
+  toast(
+    wasTraining
+      ? 'O treino foi encerrado (o servidor reiniciou ou o treino terminou). Entre novamente.'
+      : 'Sessão encerrada. Entre novamente com o PIN. Pedidos pendentes continuam salvos neste aparelho.',
+    'error',
+    8000,
+  );
+}
+
+/** Apaga todo o movimento do treino (em todos os aparelhos em modo treino). A operação real não é afetada. */
+export async function restartTraining() {
+  if (!isTraining()) return;
+  const r = await api('/api/training/restart', { method: 'POST' });
+  await applyResetNotice(r);
 }
 
 export function setScreen(screen) {
@@ -412,7 +528,7 @@ export function setDraft(table, lines) {
   const drafts = { ...state.drafts };
   if (lines.length) drafts[table] = lines;
   else delete drafts[table];
-  writeJson(DRAFTS_KEY, drafts);
+  writeJson(modeKey(DRAFTS_KEY), drafts);
   set({ drafts });
 }
 
@@ -437,6 +553,7 @@ export async function submitDraft(table) {
   const tab = activeTabFor(table);
   const entry = await outbox.enqueue({
     id: uuid(),
+    ...(isTraining() ? { training: true } : {}),
     tableNumber: table,
     tabId: tab?.id ?? null,
     clientCreatedAt: new Date().toISOString(),

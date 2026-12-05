@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ROLE_LABELS } from '../../../shared/constants.js';
-import { useAppState, logout, setScreen, outboxActions } from '../lib/store.js';
+import { useAppState, logout, setScreen, outboxActions, restartTraining, toast } from '../lib/store.js';
 import { Icon, ConfirmDialog } from './ui.jsx';
 
 /** Logotipo textual no estilo da marca: "LA" pequeno sobre "POLPETERIA" em serifa. */
@@ -53,6 +54,45 @@ export function SyncStatus() {
   );
 }
 
+/** Faixa do modo treino: sempre visível, para ninguém confundir o treino com a operação real. */
+export function TrainingBanner() {
+  const s = useAppState();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!s.session?.training) return null;
+  async function restart() {
+    setBusy(true);
+    try {
+      await restartTraining();
+      setConfirm(false);
+    } catch (e) {
+      toast(e.message || 'Não foi possível recomeçar o treino.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="faixa-treino flex flex-wrap items-center justify-center gap-x-3 gap-y-1 px-3 py-1.5 text-center text-sm font-bold text-white" role="status" data-testid="faixa-treino">
+      <span>MODO TREINO · nada é salvo nem entra nos relatórios</span>
+      <button className="min-h-8 rounded-full border-2 border-white/80 px-3 text-xs font-bold tracking-wide uppercase hover:bg-white/15" onClick={() => setConfirm(true)} data-testid="recomecar-treino">
+        Recomeçar treino
+      </button>
+      {createPortal(
+        <ConfirmDialog
+          open={confirm}
+          title="Recomeçar o treino?"
+          message="Todos os pedidos e contas de treino serão apagados, em todos os aparelhos que estão no modo treino. A operação real não é afetada."
+          confirmLabel="Recomeçar"
+          busy={busy}
+          onCancel={() => setConfirm(false)}
+          onConfirm={restart}
+        />,
+        document.body,
+      )}
+    </div>
+  );
+}
+
 const SCREENS = [
   ['dono', 'Relatórios'],
   ['admin', 'Admin'],
@@ -65,8 +105,10 @@ export function Header({ screen }) {
   const s = useAppState();
   const [confirmLogout, setConfirmLogout] = useState(false);
   const role = s.session?.role;
+  const training = !!s.session?.training;
   return (
     <header className="sticky top-0 z-30 border-b border-crema-300 bg-crema-50/95 backdrop-blur print:hidden">
+      <TrainingBanner />
       <div className="tricolore h-1.5" />
       <div className="flex items-center gap-2 px-3 py-2 sm:gap-3 sm:px-4">
         <Logo />
@@ -90,21 +132,26 @@ export function Header({ screen }) {
           </button>
         </div>
       </div>
-      <ConfirmDialog
-        open={confirmLogout}
-        title="Sair deste aparelho?"
-        message={
-          s.outbox.pending > 0
-            ? `Há ${s.outbox.pending} pedido(s) pendente(s). Eles continuam salvos neste aparelho e serão enviados quando alguém entrar com o PIN de Garçom.`
-            : 'Será necessário digitar o PIN novamente.'
-        }
-        confirmLabel="Sair"
-        onCancel={() => setConfirmLogout(false)}
-        onConfirm={() => {
-          setConfirmLogout(false);
-          logout();
-        }}
-      />
+      {createPortal(
+        <ConfirmDialog
+          open={confirmLogout}
+          title={training ? 'Sair do modo treino?' : 'Sair deste aparelho?'}
+          message={
+            training
+              ? 'Os pedidos de treino deste aparelho serão descartados. Para voltar à operação real, entre com o PIN sem marcar "Modo treino".'
+              : s.outbox.pending > 0
+                ? `Há ${s.outbox.pending} pedido(s) pendente(s). Eles continuam salvos neste aparelho e serão enviados quando alguém entrar com o PIN de Garçom.`
+                : 'Será necessário digitar o PIN novamente.'
+          }
+          confirmLabel={training ? 'Sair do treino' : 'Sair'}
+          onCancel={() => setConfirmLogout(false)}
+          onConfirm={() => {
+            setConfirmLogout(false);
+            logout();
+          }}
+        />,
+        document.body,
+      )}
     </header>
   );
 }

@@ -53,7 +53,7 @@ async function login(page, base, pin, name) {
   await page.click('[data-testid=login-submit]');
 }
 
-const shot = async (page, name) => SHOTS && page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+const shot = async (page, name, opts = {}) => SHOTS && page.screenshot({ path: path.join(SHOTS, `${name}.png`), ...opts });
 
 const server = process.env.BASE_URL ? { base: process.env.BASE_URL, stop() {} } : await startServer();
 const browser = await chromium.launch();
@@ -377,6 +377,80 @@ try {
   await dono.click('button:has-text("Ir para o painel")');
   await dono.waitForFunction(() => !Array.from(document.querySelectorAll('nav button')).some((b) => b.textContent.includes('Zerar')));
   ok('opção de zerar desaparece depois de usada');
+
+  // ---------------- Modo treino: testar sem salvar nada, ao lado da operação real
+  const treinoCtx = await browser.newContext({ ...devices['Pixel 7'] });
+  const treinoCozinhaCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+  const tGarcom = await treinoCtx.newPage();
+  const tCozinha = await treinoCozinhaCtx.newPage();
+  for (const [n, p] of [['garçom (treino)', tGarcom], ['cozinha (treino)', tCozinha]]) p.on('pageerror', (e) => errors.push(`${n}: ${e.message}`));
+  if (await garcom.locator('[data-testid=voltar-mesas]').count()) await garcom.click('[data-testid=voltar-mesas]');
+  await tGarcom.goto(server.base);
+  await tGarcom.fill('#nome', 'Ana');
+  await tGarcom.check('[data-testid=modo-treino]');
+  for (const d of '1111') await tGarcom.click(`button:text-is("${d}")`);
+  await shot(tGarcom, '17-modo-treino-entrada', { fullPage: true });
+  await tGarcom.click('[data-testid=login-submit]');
+  await tGarcom.waitForSelector('[data-testid=faixa-treino]');
+  await tGarcom.waitForSelector('[data-testid=mesa-2]');
+  assert((await tGarcom.getAttribute('[data-testid=mesa-2]', 'data-status')) === 'livre', 'modo treino: faixa azul sempre visível e mesas livres (não vê a operação real)');
+  assert((await tGarcom.title()).startsWith('TREINO'), 'a aba do navegador também avisa "TREINO"');
+  const outraAba = await treinoCtx.newPage();
+  await outraAba.goto(server.base);
+  await outraAba.waitForSelector('[data-testid=login-submit]');
+  assert((await outraAba.locator('[data-testid=faixa-treino]').count()) === 0, 'o treino vale só na aba em que se entrou');
+  await outraAba.close();
+
+  await tCozinha.goto(server.base);
+  await tCozinha.check('[data-testid=modo-treino]');
+  for (const d of '2222') await tCozinha.click(`button:text-is("${d}")`);
+  await tCozinha.click('[data-testid=login-submit]');
+  await tCozinha.waitForSelector('[data-testid=cozinha-pedidos]');
+  await tCozinha.waitForSelector('[data-testid=faixa-treino]');
+  assert((await tCozinha.locator('article:has-text("Mesa 2")').count()) === 0, 'cozinha de treino não mostra os pedidos reais');
+
+  await tGarcom.click('[data-testid=mesa-4]');
+  await tGarcom.click('button[data-testid^=item-]:has-text("Rotolini di Zucchine")');
+  await tGarcom.click('[data-testid=enviar-cozinha]');
+  const TCARD = tCozinha.locator('[data-testid=cozinha-pedidos] article:has-text("Mesa 4")');
+  await TCARD.waitFor();
+  await tGarcom.waitForSelector('text=/pedido #1 enviado ✓/');
+  ok('pedido de treino chega à cozinha de treino');
+  await TCARD.locator('[data-testid=acao-pedido]').click(); // Começar
+  await tCozinha.waitForSelector('[data-testid=cozinha-pedidos] article:has-text("Mesa 4") [data-status=preparando]');
+  await shot(tCozinha, '19-modo-treino-cozinha');
+  await TCARD.locator('[data-testid=acao-pedido]').click(); // Pronto
+  await tGarcom.waitForSelector('[data-testid=alerta-pronto]');
+  ok('cozinha de treino marca pronto e o garçom de treino recebe o alerta');
+  await shot(tGarcom, '18-modo-treino-garcom');
+  await cozinha.waitForTimeout(1200);
+  assert((await cozinha.locator('article:has-text("Mesa 4")').count()) === 0, 'cozinha REAL não recebe o pedido de treino');
+  assert((await cozinha.locator('article:has-text("Mesa 2")').count()) === 1, 'cozinha real continua com o pedido real');
+  assert((await caixa.locator('[data-testid=conta-mesa-4]').count()) === 0, 'caixa real não tem conta de treino');
+  assert((await garcom.getAttribute('[data-testid=mesa-4]', 'data-status')) === 'livre', 'garçom real vê a mesa 4 livre');
+  assert((await garcom.locator('[data-testid=alerta-pronto]').count()) === 0, 'garçom real não recebe alerta do treino');
+
+  await tGarcom.click('[data-testid=alerta-pronto] button:has-text("Entregue")');
+  await tGarcom.click('[data-testid=recomecar-treino]');
+  await tGarcom.click('[role=dialog] button:has-text("Recomeçar")');
+  await tGarcom.waitForSelector('text=/Treino recomeçado/');
+  await tCozinha.waitForSelector('text=/Treino recomeçado/');
+  await tCozinha.click('[data-testid=ver-finalizados]');
+  await tCozinha.waitForFunction(() => !document.querySelector('[data-testid^=finalizado-]'));
+  if (await tGarcom.locator('[data-testid=voltar-mesas]').count()) await tGarcom.click('[data-testid=voltar-mesas]');
+  await tGarcom.waitForFunction(() => document.querySelector('[data-testid=mesa-4]')?.dataset.status === 'livre');
+  assert((await cozinha.locator('article:has-text("Mesa 2")').count()) === 1, '"Recomeçar treino" apaga só o treino, nos dois aparelhos de treino; a operação real continua');
+
+  await tGarcom.click('button[aria-label=Sair]');
+  await tGarcom.click('[role=dialog] button:has-text("Sair do treino")');
+  await tGarcom.waitForSelector('[data-testid=login-submit]');
+  assert(!(await tGarcom.isChecked('[data-testid=modo-treino]')) && (await tGarcom.locator('[data-testid=faixa-treino]').count()) === 0, 'ao sair do treino, a entrada volta ao normal (treino desmarcado)');
+  for (const d of '1111') await tGarcom.click(`button:text-is("${d}")`);
+  await tGarcom.click('[data-testid=login-submit]');
+  await tGarcom.waitForFunction(() => document.querySelector('[data-testid=mesa-2]') && document.querySelector('[data-testid=mesa-2]').dataset.status !== 'livre');
+  assert((await tGarcom.locator('[data-testid=faixa-treino]').count()) === 0, 'mesmo celular, entrando sem o treino: volta a ver a operação real');
+  await treinoCtx.close();
+  await treinoCozinhaCtx.close();
 
   assert(errors.length === 0, `sem erros de JavaScript nas páginas${errors.length ? `: ${errors.join(' | ')}` : ''}`);
   console.log(`\nResultado: ${results.length} verificações OK\n`);

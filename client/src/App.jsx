@@ -35,6 +35,12 @@ export default function App() {
   const allowed = role === 'dono' ? ['dono', 'admin', 'garcom', 'cozinha', 'caixa'] : role === 'admin' ? ['admin', 'garcom', 'cozinha', 'caixa'] : [role];
   const screen = role ? (allowed.includes(s.screen) ? s.screen : allowed[0]) : null;
 
+  // Aba do navegador deixa claro quando é treino (útil no MacBook com várias abas abertas).
+  const training = !!s.session?.training;
+  useEffect(() => {
+    document.title = training ? 'TREINO · La Polpeteria' : 'La Polpeteria';
+  }, [training]);
+
   // Garçom: som + vibração + faixa de alerta quando a cozinha marca "pronto".
   useEffect(() => {
     if (screen !== 'garcom') return undefined;

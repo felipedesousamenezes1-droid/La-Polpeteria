@@ -9,6 +9,7 @@
  *  5. Recusas definitivas (ex.: conta já fechada) ficam visíveis como "recusado", nunca somem.
  *
  * storage: { getAll(): Promise<Entry[]>, put(entry): Promise<void>, delete(id): Promise<void> }
+ * canSendEntry(entry): o pedido pode ir agora com a sessão atual? (ex.: pedido de treino só sai no modo treino)
  * send(payload): Promise<{ ok: true, order, duplicate } | { ok: false, retryable, code, message, authRequired? }>
  *   — se lançar exceção, é tratado como falha de rede (o pedido pode ou não ter chegado; reenviar é seguro).
  */
@@ -16,6 +17,7 @@ export function createOutbox({
   storage,
   send,
   canSend = () => true,
+  canSendEntry = () => true,
   onChange = () => {},
   onSent = () => {},
   onRejected = () => {},
@@ -88,10 +90,12 @@ export function createOutbox({
 
   async function runOnce() {
     if (!canSend()) return;
-    const pending = snapshot().list.filter((e) => e.status === 'pending');
+    const pending = snapshot().list.filter((e) => e.status === 'pending' && canSendEntry(e));
     for (const entry of pending) {
       const current = entries.get(entry.id);
       if (!current || current.status !== 'pending') continue;
+      // A sessão (ou o modo treino) pode ter mudado durante os envios anteriores: confere logo antes de enviar.
+      if (!canSend() || !canSendEntry(current)) continue;
       let result;
       try {
         result = await send(payloadOf(current));
@@ -262,6 +266,8 @@ export function payloadOf(entry) {
     tableNumber: entry.tableNumber,
     tabId: entry.tabId ?? null,
     clientCreatedAt: entry.clientCreatedAt ?? null,
+    // Só pedidos de treino levam a marca (os reais continuam idênticos ao que sempre foi enviado).
+    ...(entry.training ? { treino: true } : {}),
     items: entry.items.map((i) => ({
       menuItemId: i.menuItemId,
       qty: i.qty,

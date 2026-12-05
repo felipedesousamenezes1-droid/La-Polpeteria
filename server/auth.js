@@ -19,7 +19,8 @@ export function verifyPin(pin, stored) {
 
 export const PIN_RE = /^\d{4,8}$/;
 
-export function createAuth({ db, audit }) {
+/** tokenPrefix: o modo treino usa fichas "treino." (as reais são base64url e nunca têm ponto). */
+export function createAuth({ db, audit, tokenPrefix = '' }) {
   const getSetting = db.prepare('SELECT value FROM settings WHERE key = ?').pluck();
   const insertSession = db.prepare(
     'INSERT INTO sessions (token, role, name, device_id, created_at) VALUES (?, ?, ?, ?, ?)',
@@ -41,7 +42,7 @@ export function createAuth({ db, audit }) {
   }
 
   const loginTx = db.transaction(({ role, name, deviceId }) => {
-    const token = crypto.randomBytes(24).toString('base64url');
+    const token = tokenPrefix + crypto.randomBytes(24).toString('base64url');
     insertSession.run(token, role, name || null, deviceId || null, nowIso());
     audit.log({ role, name, deviceId }, 'auth.login', 'session', token.slice(0, 8));
     return token;
